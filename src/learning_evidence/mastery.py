@@ -31,6 +31,7 @@ def mastery_for(
     min_spacing: timedelta = timedelta(days=1),
     refresh_after: timedelta = timedelta(days=30),
 ) -> Mastery:
+    """Classify one skill using only attempts observed at or before ``now``."""
     _validate_thresholds(
         min_independent_successes=min_independent_successes,
         min_spacing=min_spacing,
@@ -38,13 +39,24 @@ def mastery_for(
     )
 
     now = now or datetime.now(timezone.utc)
-    rows = sorted((attempt for attempt in attempts if attempt.skill == skill), key=lambda a: a.at)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("evaluation_time_must_be_timezone_aware")
+    # Compare elapsed instants, including repeated/skipped daylight-saving hours.
+    now = now.astimezone(timezone.utc)
+    rows = sorted(
+        (
+            attempt
+            for attempt in attempts
+            if attempt.skill == skill and attempt.at.astimezone(timezone.utc) <= now
+        ),
+        key=lambda a: a.at.astimezone(timezone.utc),
+    )
 
     if not rows:
         return Mastery.UNSEEN
 
     independent_successes = [
-        attempt
+        attempt.at.astimezone(timezone.utc)
         for attempt in rows
         if attempt.correct and attempt.kind() is EvidenceKind.QUALIFYING
     ]
@@ -52,17 +64,17 @@ def mastery_for(
     if not independent_successes:
         return Mastery.PRACTICE
 
-    spaced_successes: list[Attempt] = []
-    for attempt in independent_successes:
-        if not spaced_successes or attempt.at - spaced_successes[-1].at >= min_spacing:
-            spaced_successes.append(attempt)
+    spaced_successes: list[datetime] = []
+    for instant in independent_successes:
+        if not spaced_successes or instant - spaced_successes[-1] >= min_spacing:
+            spaced_successes.append(instant)
             if len(spaced_successes) >= min_independent_successes:
                 break
 
     if len(spaced_successes) < min_independent_successes:
         return Mastery.QUALIFIED
 
-    latest_qualifying_success = independent_successes[-1].at
+    latest_qualifying_success = independent_successes[-1]
     if now - latest_qualifying_success > refresh_after:
         return Mastery.REFRESH_DUE
 
