@@ -38,26 +38,29 @@ def mastery_for(
         refresh_after=refresh_after,
     )
 
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None or now.utcoffset() is None:
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("evaluation_time_must_be_timezone_aware")
-    # Compare elapsed instants, including repeated/skipped daylight-saving hours.
     now = now.astimezone(timezone.utc)
-    rows = sorted(
-        (
-            attempt
-            for attempt in attempts
-            if attempt.skill == skill and attempt.at.astimezone(timezone.utc) <= now
-        ),
-        key=lambda a: a.at.astimezone(timezone.utc),
-    )
+
+    # Normalize before comparing: same-zone datetime arithmetic can use wall
+    # time instead of elapsed time across daylight-saving transitions.
+    rows: list[tuple[datetime, Attempt]] = []
+    for attempt in attempts:
+        if attempt.skill != skill:
+            continue
+        instant = attempt.at.astimezone(timezone.utc)
+        if instant <= now:
+            rows.append((instant, attempt))
+    rows.sort(key=lambda row: row[0])
 
     if not rows:
         return Mastery.UNSEEN
 
     independent_successes = [
-        attempt.at.astimezone(timezone.utc)
-        for attempt in rows
+        instant
+        for instant, attempt in rows
         if attempt.correct and attempt.kind() is EvidenceKind.QUALIFYING
     ]
 
